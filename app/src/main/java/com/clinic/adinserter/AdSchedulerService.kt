@@ -39,24 +39,24 @@ class AdSchedulerService : Service() {
 
     private val triggerAdRunnable: Runnable = object : Runnable {
         override fun run() {
-        if (!isRunning || isAdPlaying) return
+            if (!isRunning || isAdPlaying) return
 
-        isAdPlaying = true
-        // Hủy mọi lịch đếm cũ trong lúc đang phát quảng cáo
-        handler.removeCallbacks(this)
+            isAdPlaying = true
+            // Hủy mọi lịch đếm cũ trong lúc đang phát quảng cáo
+            handler.removeCallbacks(this)
 
-        // 1. Tạm dừng SmartTube
-        sendMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
+            // 1. Tạm dừng SmartTube
+            sendMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
 
-        // 2. Mở màn hình phát 1 clip quảng cáo ngẫu nhiên (phát trọn vẹn đến hết file)
-        val adIntent = Intent(this, AdPlayerActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            // 2. Mở màn hình phát 1 clip quảng cáo ngẫu nhiên (phát trọn vẹn đến hết file)
+            val adIntent = Intent(this@AdSchedulerService, AdPlayerActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
+            startActivity(adIntent)
         }
-        startActivity(adIntent)
     }
-        }
 
-    private val periodicSyncRunnable = object : Runnable {
+    private val periodicSyncRunnable: Runnable = object : Runnable {
         override fun run() {
             if (!isRunning) return
             // Chỉ đồng bộ khi không có clip nào đang phát để tránh xung đột file đang đọc
