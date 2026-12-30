@@ -37,7 +37,7 @@ class AdSchedulerService : Service() {
     // Cờ khóa trạng thái: đảm bảo KHÔNG BAO GIỜ chèn đè hoặc cắt ngang khi một clip quảng cáo đang phát
     private var isAdPlaying = false
 
-    private val triggerAdRunnable = Runnable {
+    private val triggerAdRunnable: Runnable = Runnable {
         if (!isRunning || isAdPlaying) return@Runnable
 
         isAdPlaying = true
