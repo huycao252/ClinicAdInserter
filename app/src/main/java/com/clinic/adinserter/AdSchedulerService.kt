@@ -37,12 +37,13 @@ class AdSchedulerService : Service() {
     // Cờ khóa trạng thái: đảm bảo KHÔNG BAO GIỜ chèn đè hoặc cắt ngang khi một clip quảng cáo đang phát
     private var isAdPlaying = false
 
-    private val triggerAdRunnable: Runnable = Runnable {
-        if (!isRunning || isAdPlaying) return@Runnable
+    private val triggerAdRunnable: Runnable = object : Runnable {
+        override fun run() {
+        if (!isRunning || isAdPlaying) return
 
         isAdPlaying = true
         // Hủy mọi lịch đếm cũ trong lúc đang phát quảng cáo
-        handler.removeCallbacks(triggerAdRunnable)
+        handler.removeCallbacks(this)
 
         // 1. Tạm dừng SmartTube
         sendMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
@@ -53,6 +54,7 @@ class AdSchedulerService : Service() {
         }
         startActivity(adIntent)
     }
+        }
 
     private val periodicSyncRunnable = object : Runnable {
         override fun run() {
