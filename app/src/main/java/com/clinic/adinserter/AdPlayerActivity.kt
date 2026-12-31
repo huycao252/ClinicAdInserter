@@ -135,7 +135,7 @@ class AdPlayerActivity : Activity() {
             }
             startService(serviceIntent)
         }
-        finish()
+        finishAndRemoveTask()
     }
 
     override fun onDestroy() {
