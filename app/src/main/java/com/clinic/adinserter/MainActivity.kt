@@ -2,14 +2,19 @@ package com.clinic.adinserter
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -29,6 +34,7 @@ class MainActivity : Activity() {
 
         val scrollView = ScrollView(this).apply {
             setBackgroundColor(Color.parseColor("#121826"))
+            isFocusable = false
         }
 
         val layout = LinearLayout(this).apply {
@@ -38,7 +44,7 @@ class MainActivity : Activity() {
         }
 
         val title = TextView(this).apply {
-            text = "CLINIC AD INSERTER (V1.4 - FULL CLIP)"
+            text = "CLINIC AD INSERTER (V1.4.1 - FULL CLIP)"
             textSize = 23f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
@@ -65,16 +71,20 @@ class MainActivity : Activity() {
         urlInput = EditText(this).apply {
             setText(AdSyncManager.getSyncUrl(this@MainActivity))
             setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#1E293B"))
+            background = createInputBackground()
             setPadding(20, 16, 20, 16)
             textSize = 15f
             isSingleLine = true
+            isFocusable = true
+            isFocusableInTouchMode = true
+            imeOptions = EditorInfo.IME_ACTION_DONE
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
                 setMargins(0, 8, 0, 16)
             }
+            setOnClickListener { showKeyboard(this) }
         }
 
         val btnSyncNow = createButton("1. LƯU LINK & ĐỒNG BỘ CLIP NGAY") {
@@ -102,19 +112,40 @@ class MainActivity : Activity() {
 
         timerInput = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_NUMBER
+            imeOptions = EditorInfo.IME_ACTION_DONE
             setText(AdSchedulerService.getIntervalSeconds(this@MainActivity).toString())
             setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#1E293B"))
+            background = createInputBackground()
             setPadding(20, 16, 20, 16)
-            textSize = 15f
+            textSize = 16f
             isSingleLine = true
+            isFocusable = true
+            isFocusableInTouchMode = true
+            isClickable = true
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                setMargins(0, 8, 0, 12)
+                setMargins(0, 8, 0, 8)
+            }
+            setOnClickListener { showKeyboard(this) }
+        }
+
+        // Hàng nút tăng/giảm nhanh bằng remote TV (không cần mở bàn phím)
+        val timerQuickRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                setMargins(0, 4, 0, 8)
             }
         }
+        timerQuickRow.addView(createSmallButton("- 30s") { adjustTimer(-30) })
+        timerQuickRow.addView(createSmallButton("- 10s") { adjustTimer(-10) })
+        timerQuickRow.addView(createSmallButton("+ 10s") { adjustTimer(10) })
+        timerQuickRow.addView(createSmallButton("+ 30s") { adjustTimer(30) })
+        timerQuickRow.addView(createSmallButton("180s") { timerInput.setText("180") })
 
         val btnSaveTimer = createButton("LƯU THỜI GIAN BỘ ĐẾM (GIÂY)") {
             val saved = saveTimerFromInput() ?: return@createButton
@@ -193,6 +224,7 @@ class MainActivity : Activity() {
         layout.addView(btnSyncNow)
         layout.addView(timerLabel)
         layout.addView(timerInput)
+        layout.addView(timerQuickRow)
         layout.addView(btnSaveTimer)
         layout.addView(btnOverlay)
         layout.addView(btnNotif)
@@ -210,6 +242,37 @@ class MainActivity : Activity() {
         updateStatus()
     }
 
+    private fun createInputBackground(): StateListDrawable {
+        val focused = GradientDrawable().apply {
+            setColor(Color.parseColor("#253652"))
+            setStroke(5, Color.parseColor("#38BDF8"))
+            cornerRadius = 8f
+        }
+        val normal = GradientDrawable().apply {
+            setColor(Color.parseColor("#1E293B"))
+            setStroke(2, Color.parseColor("#475569"))
+            cornerRadius = 8f
+        }
+        return StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_focused), focused)
+            addState(intArrayOf(), normal)
+        }
+    }
+
+    private fun showKeyboard(editText: EditText) {
+        editText.requestFocus()
+        editText.setSelection(editText.text.length)
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        imm.showSoftInput(editText, InputMethodManager.SHOW_IMPLICIT)
+    }
+
+    private fun adjustTimer(delta: Int) {
+        val current = timerInput.text.toString().trim().toIntOrNull()
+            ?: AdSchedulerService.getIntervalSeconds(this)
+        val next = (current + delta).coerceAtLeast(AdSchedulerService.MIN_INTERVAL_SECONDS)
+        timerInput.setText(next.toString())
+    }
+
     private fun saveTimerFromInput(): Int? {
         val entered = timerInput.text.toString().trim().toIntOrNull()
         if (entered == null || entered < AdSchedulerService.MIN_INTERVAL_SECONDS) {
@@ -225,12 +288,29 @@ class MainActivity : Activity() {
         return saved
     }
 
+    private fun createSmallButton(label: String, onClick: () -> Unit): Button {
+        return Button(this).apply {
+            text = label
+            textSize = 14f
+            isFocusable = true
+            isFocusableInTouchMode = false
+            layoutParams = LinearLayout.LayoutParams(
+                0,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                1f
+            ).apply {
+                setMargins(4, 4, 4, 4)
+            }
+            setOnClickListener { onClick() }
+        }
+    }
+
     private fun createButton(label: String, onClick: () -> Unit): Button {
         return Button(this).apply {
             text = label
             textSize = 16f
             isFocusable = true
-            isFocusableInTouchMode = true
+            isFocusableInTouchMode = false
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
