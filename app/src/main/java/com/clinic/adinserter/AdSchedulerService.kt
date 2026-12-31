@@ -7,11 +7,14 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.view.KeyEvent
 
 class AdSchedulerService : Service() {
@@ -55,15 +58,19 @@ class AdSchedulerService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private var isRunning = false
     private var isAdPlaying = false
+    private var resumeRunnable: Runnable? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
 
     private val triggerAdRunnable: Runnable = object : Runnable {
         override fun run() {
             if (!isRunning || isAdPlaying) return
 
             isAdPlaying = true
+            cancelResumeRetry()
             handler.removeCallbacks(this)
 
-            // 1. Tạm dừng SmartTube
+            // 1. Mượn tạm quyền âm thanh và tạm dừng SmartTube
+            requestTransientAudioFocus()
             sendMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
 
             // 2. Mở màn hình phát 1 clip quảng cáo ở task độc lập
@@ -90,6 +97,8 @@ class AdSchedulerService : Service() {
                 isRunning = false
                 isServiceRunning = false
                 isAdPlaying = false
+                cancelResumeRetry()
+                abandonTransientAudioFocus()
                 handler.removeCallbacksAndMessages(null)
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -111,11 +120,8 @@ class AdSchedulerService : Service() {
             ACTION_AD_FINISHED -> {
                 isAdPlaying = false
                 if (isRunning) {
-                    // Đợi 600ms để SmartTube nhận lại tiêu điểm rồi bấm PLAY tiếp
-                    handler.postDelayed({
-                        sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
-                        scheduleNextAd()
-                    }, 600L)
+                    // Đợi SmartTube quay lại hoàn toàn, trả quyền âm thanh và tự kiểm tra gửi lại PLAY nếu bị hụt
+                    resumeSmartTubeWithRetry(1)
                 }
             }
 
@@ -134,6 +140,37 @@ class AdSchedulerService : Service() {
         return START_STICKY
     }
 
+    private fun resumeSmartTubeWithRetry(attempt: Int) {
+        if (!isRunning || isAdPlaying) return
+        val delayMs = if (attempt == 1) 1000L else 1500L
+
+        val task = Runnable {
+            if (!isRunning || isAdPlaying) return@Runnable
+            val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+
+            if (attempt == 1) {
+                abandonTransientAudioFocus()
+                sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
+                scheduleNextAd()
+                resumeSmartTubeWithRetry(2)
+            } else if (!audioManager.isMusicActive) {
+                sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
+                if (attempt < 3) {
+                    resumeSmartTubeWithRetry(attempt + 1)
+                }
+            }
+        }
+
+        cancelResumeRetry()
+        resumeRunnable = task
+        handler.postDelayed(task, delayMs)
+    }
+
+    private fun cancelResumeRetry() {
+        resumeRunnable?.let { handler.removeCallbacks(it) }
+        resumeRunnable = null
+    }
+
     private fun scheduleNextAd() {
         if (isAdPlaying) return
         val intervalMs = getIntervalSeconds(this) * 1000L
@@ -141,10 +178,45 @@ class AdSchedulerService : Service() {
         handler.postDelayed(triggerAdRunnable, intervalMs)
     }
 
+    private fun requestTransientAudioFocus() {
+        val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val focusReq = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                        .build()
+                )
+                .build()
+            audioFocusRequest = focusReq
+            audioManager.requestAudioFocus(focusReq)
+        } else {
+            @Suppress("DEPRECATION")
+            audioManager.requestAudioFocus(
+                null,
+                AudioManager.STREAM_MUSIC,
+                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+            )
+        }
+    }
+
+    private fun abandonTransientAudioFocus() {
+        val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+            audioFocusRequest = null
+        } else {
+            @Suppress("DEPRECATION")
+            audioManager.abandonAudioFocus(null)
+        }
+    }
+
     private fun sendMediaKey(keyCode: Int) {
         val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
-        audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+        val now = SystemClock.uptimeMillis()
+        audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
+        audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
     }
 
     private fun startForegroundSafe() {
@@ -174,6 +246,8 @@ class AdSchedulerService : Service() {
         isRunning = false
         isServiceRunning = false
         isAdPlaying = false
+        cancelResumeRetry()
+        abandonTransientAudioFocus()
         handler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
