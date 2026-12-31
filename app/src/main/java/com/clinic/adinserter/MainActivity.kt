@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.text.InputType
 import android.view.Gravity
 import android.widget.Button
 import android.widget.EditText
@@ -20,6 +21,8 @@ class MainActivity : Activity() {
 
     private lateinit var statusText: TextView
     private lateinit var urlInput: EditText
+    private lateinit var timerInput: EditText
+    private lateinit var btnStart: Button
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -35,7 +38,7 @@ class MainActivity : Activity() {
         }
 
         val title = TextView(this).apply {
-            text = "CLINIC AD INSERTER (V1.3 - FULL CLIP)"
+            text = "CLINIC AD INSERTER (V1.4 - FULL CLIP)"
             textSize = 23f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
@@ -50,7 +53,7 @@ class MainActivity : Activity() {
         }
 
         val urlLabel = TextView(this).apply {
-            text = "Link file danh sách quảng cáo (ads.json):"
+            text = "Link file danh sách quảng cáo (ads.json / ads.php):"
             textSize = 14f
             setTextColor(Color.LTGRAY)
             layoutParams = LinearLayout.LayoutParams(
@@ -85,6 +88,45 @@ class MainActivity : Activity() {
             }
         }
 
+        val timerLabel = TextView(this).apply {
+            text = "Thời gian chờ giữa các lần phát quảng cáo (giây, tối thiểu ${AdSchedulerService.MIN_INTERVAL_SECONDS}s):"
+            textSize = 14f
+            setTextColor(Color.LTGRAY)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                setMargins(0, 16, 0, 0)
+            }
+        }
+
+        timerInput = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText(AdSchedulerService.getIntervalSeconds(this@MainActivity).toString())
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#1E293B"))
+            setPadding(20, 16, 20, 16)
+            textSize = 15f
+            isSingleLine = true
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                setMargins(0, 8, 0, 12)
+            }
+        }
+
+        val btnSaveTimer = createButton("LƯU THỜI GIAN BỘ ĐẾM (GIÂY)") {
+            val saved = saveTimerFromInput() ?: return@createButton
+            if (AdSchedulerService.isServiceRunning) {
+                startService(Intent(this, AdSchedulerService::class.java).apply {
+                    action = AdSchedulerService.ACTION_UPDATE_INTERVAL
+                })
+            }
+            Toast.makeText(this, "Đã lưu bộ đếm: $saved giây", Toast.LENGTH_SHORT).show()
+            updateStatus()
+        }
+
         val btnOverlay = createButton("2. Cấp quyền hiển thị đè lên SmartTube") {
             if (!Settings.canDrawOverlays(this)) {
                 val intent = Intent(
@@ -105,13 +147,26 @@ class MainActivity : Activity() {
             }
         }
 
-        val btnStart = createButton("4. BẮT ĐẦU CHẠY NGẦM (Mỗi 3 phút phát hết 1 QC ngẫu nhiên)") {
+        btnStart = createButton("4. BẮT ĐẦU CHẠY NGẦM") {
             AdSyncManager.setSyncUrl(this, urlInput.text.toString())
-            val intent = Intent(this, AdSchedulerService::class.java).apply {
-                action = AdSchedulerService.ACTION_START
+            val savedSeconds = saveTimerFromInput() ?: return@createButton
+
+            if (AdSchedulerService.isServiceRunning) {
+                startService(Intent(this, AdSchedulerService::class.java).apply {
+                    action = AdSchedulerService.ACTION_UPDATE_INTERVAL
+                })
+            } else {
+                val intent = Intent(this, AdSchedulerService::class.java).apply {
+                    action = AdSchedulerService.ACTION_START
+                }
+                startForegroundService(intent)
             }
-            startForegroundService(intent)
-            Toast.makeText(this, "Đã bật! Hãy mở SmartTube phát playlist chính.", Toast.LENGTH_LONG).show()
+
+            Toast.makeText(
+                this,
+                "Đã bật (mỗi ${savedSeconds}s)! Hãy mở SmartTube phát playlist chính.",
+                Toast.LENGTH_LONG
+            ).show()
             updateStatus()
         }
 
@@ -136,6 +191,9 @@ class MainActivity : Activity() {
         layout.addView(urlLabel)
         layout.addView(urlInput)
         layout.addView(btnSyncNow)
+        layout.addView(timerLabel)
+        layout.addView(timerInput)
+        layout.addView(btnSaveTimer)
         layout.addView(btnOverlay)
         layout.addView(btnNotif)
         layout.addView(btnStart)
@@ -150,6 +208,21 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         updateStatus()
+    }
+
+    private fun saveTimerFromInput(): Int? {
+        val entered = timerInput.text.toString().trim().toIntOrNull()
+        if (entered == null || entered < AdSchedulerService.MIN_INTERVAL_SECONDS) {
+            Toast.makeText(
+                this,
+                "Vui lòng nhập số giây từ ${AdSchedulerService.MIN_INTERVAL_SECONDS} trở lên",
+                Toast.LENGTH_SHORT
+            ).show()
+            return null
+        }
+        val saved = AdSchedulerService.saveIntervalSeconds(this, entered)
+        timerInput.setText(saved.toString())
+        return saved
     }
 
     private fun createButton(label: String, onClick: () -> Unit): Button {
@@ -173,8 +246,10 @@ class MainActivity : Activity() {
         val count = adDir.listFiles { f -> f.isFile && f.extension.equals("mp4", ignoreCase = true) }?.size ?: 0
         val overlayOk = if (Settings.canDrawOverlays(this)) "ĐÃ BẬT" else "CHƯA BẬT"
         val lastSync = AdSyncManager.getLastSyncStatus(this)
+        val intervalSeconds = AdSchedulerService.getIntervalSeconds(this)
 
-        statusText.text = "Số clip đã tải trên TV: $count file MP4 | Quyền hiển thị đè: $overlayOk\n" +
+        btnStart.text = "4. BẮT ĐẦU CHẠY NGẦM (Mỗi ${intervalSeconds}s phát hết 1 QC ngẫu nhiên)"
+        statusText.text = "Số clip đã tải trên TV: $count file MP4 | Quyền hiển thị đè: $overlayOk | Chu kỳ: ${intervalSeconds}s\n" +
                 "Phát hết trọn vẹn từng clip (mọi độ dài) | Đồng bộ: $lastSync"
     }
 }
