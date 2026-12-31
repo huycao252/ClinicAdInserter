@@ -20,21 +20,40 @@ class AdSchedulerService : Service() {
         const val ACTION_START = "ACTION_START"
         const val ACTION_STOP = "ACTION_STOP"
         const val ACTION_AD_FINISHED = "ACTION_AD_FINISHED"
+        const val ACTION_UPDATE_INTERVAL = "ACTION_UPDATE_INTERVAL"
 
-        // Thời gian chờ giữa các lần chèn quảng cáo: 3 phút (chỉ bắt đầu đếm SAU KHI clip QC trước phát xong hoàn toàn)
-        private const val INTERVAL_MS = 3 * 60 * 1000L
+        private const val PREFS_TIMER = "clinic_ad_timer_prefs"
+        private const val KEY_INTERVAL_SECONDS = "interval_seconds"
+        const val DEFAULT_INTERVAL_SECONDS = 180
+        const val MIN_INTERVAL_SECONDS = 10
 
         // Tự động kiểm tra và đồng bộ clip mới mỗi 30 phút
         private const val SYNC_INTERVAL_MS = 30 * 60 * 1000L
 
         private const val CHANNEL_ID = "clinic_ad_channel"
         private const val NOTIF_ID = 1001
+
+        @Volatile
+        var isServiceRunning: Boolean = false
+
+        fun getIntervalSeconds(context: Context): Int {
+            val prefs = context.getSharedPreferences(PREFS_TIMER, Context.MODE_PRIVATE)
+            return prefs.getInt(KEY_INTERVAL_SECONDS, DEFAULT_INTERVAL_SECONDS)
+                .coerceAtLeast(MIN_INTERVAL_SECONDS)
+        }
+
+        fun saveIntervalSeconds(context: Context, seconds: Int): Int {
+            val safeSeconds = seconds.coerceAtLeast(MIN_INTERVAL_SECONDS)
+            context.getSharedPreferences(PREFS_TIMER, Context.MODE_PRIVATE)
+                .edit()
+                .putInt(KEY_INTERVAL_SECONDS, safeSeconds)
+                .apply()
+            return safeSeconds
+        }
     }
 
     private val handler = Handler(Looper.getMainLooper())
     private var isRunning = false
-
-    // Cờ khóa trạng thái: đảm bảo KHÔNG BAO GIỜ chèn đè hoặc cắt ngang khi một clip quảng cáo đang phát
     private var isAdPlaying = false
 
     private val triggerAdRunnable: Runnable = object : Runnable {
@@ -42,15 +61,14 @@ class AdSchedulerService : Service() {
             if (!isRunning || isAdPlaying) return
 
             isAdPlaying = true
-            // Hủy mọi lịch đếm cũ trong lúc đang phát quảng cáo
             handler.removeCallbacks(this)
 
             // 1. Tạm dừng SmartTube
             sendMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
 
-            // 2. Mở màn hình phát 1 clip quảng cáo ngẫu nhiên (phát trọn vẹn đến hết file)
+            // 2. Mở màn hình phát 1 clip quảng cáo ở task độc lập
             val adIntent = Intent(this@AdSchedulerService, AdPlayerActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             startActivity(adIntent)
         }
@@ -59,7 +77,6 @@ class AdSchedulerService : Service() {
     private val periodicSyncRunnable: Runnable = object : Runnable {
         override fun run() {
             if (!isRunning) return
-            // Chỉ đồng bộ khi không có clip nào đang phát để tránh xung đột file đang đọc
             if (!isAdPlaying) {
                 AdSyncManager.syncAsync(this@AdSchedulerService)
             }
@@ -71,6 +88,7 @@ class AdSchedulerService : Service() {
         when (intent?.action) {
             ACTION_STOP -> {
                 isRunning = false
+                isServiceRunning = false
                 isAdPlaying = false
                 handler.removeCallbacksAndMessages(null)
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -78,13 +96,24 @@ class AdSchedulerService : Service() {
                 return START_NOT_STICKY
             }
 
+            ACTION_UPDATE_INTERVAL -> {
+                if (isRunning) {
+                    startForegroundSafe()
+                    if (!isAdPlaying) {
+                        scheduleNextAd()
+                    }
+                } else {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+            }
+
             ACTION_AD_FINISHED -> {
                 isAdPlaying = false
                 if (isRunning) {
-                    // Đợi 600ms để SmartTube quay lại tiêu điểm rồi bấm PLAY tiếp đúng giây đang dừng
+                    // Đợi 600ms để SmartTube nhận lại tiêu điểm rồi bấm PLAY tiếp
                     handler.postDelayed({
                         sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
-                        // Chỉ bắt đầu đếm lại 3 phút MỚI sau khi SmartTube đã chạy tiếp
                         scheduleNextAd()
                     }, 600L)
                 }
@@ -94,6 +123,7 @@ class AdSchedulerService : Service() {
                 startForegroundSafe()
                 if (!isRunning) {
                     isRunning = true
+                    isServiceRunning = true
                     isAdPlaying = false
                     scheduleNextAd()
                     handler.removeCallbacks(periodicSyncRunnable)
@@ -106,8 +136,9 @@ class AdSchedulerService : Service() {
 
     private fun scheduleNextAd() {
         if (isAdPlaying) return
+        val intervalMs = getIntervalSeconds(this) * 1000L
         handler.removeCallbacks(triggerAdRunnable)
-        handler.postDelayed(triggerAdRunnable, INTERVAL_MS)
+        handler.postDelayed(triggerAdRunnable, intervalMs)
     }
 
     private fun sendMediaKey(keyCode: Int) {
@@ -125,9 +156,10 @@ class AdSchedulerService : Service() {
         )
         manager.createNotificationChannel(channel)
 
+        val intervalSeconds = getIntervalSeconds(this)
         val notification = Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("Clinic Ad Inserter đang chạy")
-            .setContentText("Mỗi 3 phút phát hết 1 clip QC ngẫu nhiên")
+            .setContentText("Mỗi $intervalSeconds giây phát hết 1 clip QC ngẫu nhiên")
             .setSmallIcon(android.R.drawable.ic_media_play)
             .build()
 
@@ -140,6 +172,7 @@ class AdSchedulerService : Service() {
 
     override fun onDestroy() {
         isRunning = false
+        isServiceRunning = false
         isAdPlaying = false
         handler.removeCallbacksAndMessages(null)
         super.onDestroy()
